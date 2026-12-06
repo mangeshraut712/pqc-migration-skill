@@ -148,6 +148,7 @@ def main():
         and check_tls.parse_target("example.com:8443") == ("example.com", 8443)
         and check_tls.parse_target("https://example.com:8443/api/v1?x=1") == ("example.com", 8443)
         and check_tls.parse_target("https://example.com/path") == ("example.com", 443)
+        and check_tls.parse_target("[::1]") == ("::1", 443)
         and check_tls.parse_target("[::1]:8443") == ("::1", 8443)
         and check_tls.parse_target("https://[::1]:8443/health?a=b") == ("::1", 8443)
     )
@@ -161,6 +162,24 @@ def main():
         except ValueError:
             pass
     check("TLS target parser: rejects bad ports/empty host", bad_targets_ok)
+
+    for bare_ipv6 in ("::1", "2001:db8::1", "::1:8443",
+                      "https://::1/health", "https://2001:db8::1:8443/health"):
+        try:
+            check_tls.parse_target(bare_ipv6)
+            ipv6_error = ""
+        except ValueError as exc:
+            ipv6_error = str(exc)
+        check(f"TLS target parser: bracket hint for {bare_ipv6}",
+              "IPv6" in ipv6_error and "[::1]" in ipv6_error, ipv6_error)
+
+    cli = subprocess.run(
+        [sys.executable, os.path.join(HERE, "check_tls.py"), "::1"],
+        capture_output=True, text=True, timeout=10,
+    )
+    check("TLS target CLI: bare IPv6 is a usage error with a bracket hint",
+          cli.returncode == 2 and "[::1]" in cli.stderr and not cli.stdout,
+          f"exit={cli.returncode}, stderr={cli.stderr!r}")
 
     # ---- Task 2: ERROR verdict when openssl is missing from PATH ----
     old_path = os.environ.get("PATH", "")

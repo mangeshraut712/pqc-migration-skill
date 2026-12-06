@@ -157,6 +157,9 @@ def parse_target(target):
     if not raw:
         raise ValueError("empty target")
     parsed = urlsplit(raw if "://" in raw else f"//{raw}")
+    authority = parsed.netloc.rsplit("@", 1)[-1]
+    if authority.count(":") >= 2 and not authority.startswith("["):
+        raise ValueError("IPv6 targets must use brackets, e.g. [::1] or [::1]:8443")
     host = parsed.hostname
     try:
         port = parsed.port
