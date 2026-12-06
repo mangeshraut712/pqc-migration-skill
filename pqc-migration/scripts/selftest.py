@@ -376,6 +376,33 @@ def main():
         p_empty = subprocess.run([sys.executable, scan_script, ig_dir, "--json"], capture_output=True, text=True)
         check(".pqcignore with empty reason after '#' fails (rc=2)", p_empty.returncode == 2 and "empty reason" in p_empty.stderr, f"rc={p_empty.returncode}")
 
+    # Directory rules without a parent path apply at any depth.
+    directory_rule = [("legacy/", "retired integration")]
+    for rel in ("legacy/a.py", "sub/legacy/a.py", "a/b/legacy/nested/a.py"):
+        check(f"directory ignore matches {rel}",
+              scan_repo.match_pqcignore(rel, os.path.basename(rel), directory_rule)
+              == directory_rule[0])
+    for rel in ("sub/notlegacy/a.py", "sub/legacy-copy/a.py", "sub/legacy"):
+        check(f"directory ignore preserves {rel}",
+              scan_repo.match_pqcignore(rel, os.path.basename(rel), directory_rule) is None)
+    rooted_rule = [("src/legacy/", "specific integration")]
+    check("multi-component directory ignore remains root-relative",
+          scan_repo.match_pqcignore("src/legacy/a.py", "a.py", rooted_rule) == rooted_rule[0]
+          and scan_repo.match_pqcignore("other/src/legacy/a.py", "a.py", rooted_rule) is None)
+    with tempfile.TemporaryDirectory() as nested_root:
+        for rel in ("legacy/a.py", "sub/legacy/a.py", "sub/legacy-copy/a.py"):
+            path = os.path.join(nested_root, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("rsa.generate_private_key()\n")
+        hits = []
+        findings, scanned = scan_repo.scan(nested_root, [], directory_rule, hits)
+        check("nested directory suppression preserves its reason and unrelated findings",
+              {hit[0] for hit in hits} == {"legacy/a.py", "sub/legacy/a.py"}
+              and all(hit[1:] == directory_rule[0] for hit in hits)
+              and scanned == 1
+              and {f["file"].replace("\\", "/") for f in findings} == {"sub/legacy-copy/a.py"})
+
     # ---- Stage 3b: per-language reference files ----
     import re
     expected_langs = ["go.md", "python.md", "node.md", "java.md", "dotnet.md", "rust.md", "other.md"]

@@ -46,7 +46,7 @@ python scripts/scan_repo.py <repo_path>            # markdown report
 python scripts/scan_repo.py <repo_path> --json     # full machine-readable output
 ```
 
-If the repo has a `.pqcignore` file, every non-comment rule line must include a reason (`<pattern> # <reason>`); unreasoned lines fail the scan instead of silently suppressing findings. In CI or on untrusted PRs, pass `--ignore-file <trusted_path>` so a PR cannot suppress findings via a repo-local `.pqcignore`.
+If the repo has a `.pqcignore` file, every non-comment rule line must include a reason (`<pattern> # <reason>`); unreasoned lines fail the scan instead of silently suppressing findings. A single directory rule such as `legacy/` applies at any depth; a multi-component rule such as `src/legacy/` is root-relative. In CI or on untrusted PRs, pass `--ignore-file <trusted_path>` so a PR cannot suppress findings via a repo-local `.pqcignore`.
 
 If the user has a live site or API, also check it:
 

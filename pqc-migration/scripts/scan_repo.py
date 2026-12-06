@@ -188,6 +188,8 @@ def match_pqcignore(rel_posix: str, name: str, rules):
         if pat.endswith("/"):
             if rel_posix == clean or rel_posix.startswith(clean + "/"):
                 return pat, reason
+            if "/" not in clean and f"/{clean}/" in f"/{rel_posix}":
+                return pat, reason
         elif fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(rel_posix, pat):
             return pat, reason
     return None
