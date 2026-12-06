@@ -46,6 +46,18 @@ CASES = [
      {"tls-protocols", "tls-groups"}, set()),
     ("certs/server.pem", '-----BEGIN RSA PRIVATE KEY-----\nSUPERSECRETKEYMATERIAL\n-----END RSA PRIVATE KEY-----\n',
      {"key-files"}, set()),
+    ("certs/pkcs8.pem", '-----BEGIN PRIVATE KEY-----\nSUPERSECRET_PKCS8\n-----END PRIVATE KEY-----\n',
+     {"key-files"}, set()),
+    ("certs/encrypted-pkcs8.pem", '-----BEGIN ENCRYPTED PRIVATE KEY-----\nSUPERSECRET_ENCRYPTED_PKCS8\n-----END ENCRYPTED PRIVATE KEY-----\n',
+     {"key-files"}, set()),
+    ("certs/openssh.key", '-----BEGIN OPENSSH PRIVATE KEY-----\nSUPERSECRET_OPENSSH\n-----END OPENSSH PRIVATE KEY-----\n',
+     {"key-files"}, set()),
+    ("certs/ed25519.pub", 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISyntheticPublicKey test@example.invalid\n',
+     {"key-files"}, set()),
+    ("certs/unrelated.pem", '-----BEGIN MESSAGE-----\nsynthetic message\n-----END MESSAGE-----\n',
+     set(), {"key-files"}),
+    ("docs/ssh-config.txt", 'Host example\n  IdentityFile ~/.ssh/id_ed25519\n  # ssh-ed25519 is a key type\n',
+     set(), {"key-files"}),
     ("requirements.txt", 'cryptography==42.0.0\n', {"crypto-libs"}, set()),
     ("pyproject.toml", 'dependencies = [\n  "jwcrypto >= 1.5.0",\n]\n', {"crypto-libs"}, set()),
     ("go/pgp.go", 'openpgp.Encrypt(w, entities, nil, nil, nil)\n', {"pgp-encrypt"}, set()),
@@ -137,6 +149,39 @@ def main():
               "SUPERSECRET" not in summary)
         check("node_modules skipped", not any("node_modules" in f["file"] for f in findings))
 
+    # ---- symlink outside scan root check ----
+    with tempfile.TemporaryDirectory() as outer_td:
+        outside_file = os.path.join(outer_td, "outside_secret.py")
+        with open(outside_file, "w", encoding="utf-8") as f:
+            f.write("from cryptography.hazmat.primitives.asymmetric import rsa\nrsa.generate_private_key(65537, 2048)\n")
+        scan_root = os.path.join(outer_td, "repo")
+        os.makedirs(scan_root)
+        link_path = os.path.join(scan_root, "linked.py")
+        try:
+            os.symlink(outside_file, link_path)
+            sym_findings, _ = scan_repo.scan(scan_root, [])
+            check("file symlink pointing outside root is skipped",
+                  not any(f["file"] == "linked.py" for f in sym_findings), str(sym_findings))
+        except (OSError, NotImplementedError) as exc:
+            print(f"SKIP symlink test (symlink creation unavailable: {exc})")
+
+    # ---- crypto-libs ReDoS bound check ----
+    import time as _time
+    crypto_libs_rx = next(rx for rid, _, _, rx, _, _ in scan_repo.COMPILED if rid == "crypto-libs")
+    adv_line = ("crypto" * 333)[:2000]
+    t0 = _time.perf_counter()
+    crypto_libs_rx.search(adv_line)
+    elapsed_ms = (_time.perf_counter() - t0) * 1000.0
+    check("crypto-libs regex finishes 2000-char adversarial line under 50 ms", elapsed_ms < 50.0, f"{elapsed_ms:.2f} ms")
+
+    # ---- Issue #2: inline comment mentioning TLSv1.3 must not suppress tls-protocols ----
+    with tempfile.TemporaryDirectory() as td2:
+        with open(os.path.join(td2, "nginx.conf"), "w", encoding="utf-8") as f:
+            f.write("ssl_protocols TLSv1.2; # TODO: upgrade to TLSv1.3\n")
+        f2, _ = scan_repo.scan(td2, [])
+        check("inline comment mentioning TLSv1.3 does not suppress tls-protocols",
+              any(x["rule"] == "tls-protocols" for x in f2), str(f2))
+
     new = check_tls.parse_handshake(SAMPLE_NEW)
     check("TLS parser: OpenSSL 3.5 format", new.get("group") == "X25519MLKEM768" and new.get("protocol") == "TLSv1.3")
     old = check_tls.parse_handshake(SAMPLE_OLD)
@@ -180,6 +225,15 @@ def main():
     check("TLS target CLI: bare IPv6 is a usage error with a bracket hint",
           cli.returncode == 2 and "[::1]" in cli.stderr and not cli.stdout,
           f"exit={cli.returncode}, stderr={cli.stderr!r}")
+
+    bad_host_chars_ok = True
+    for bad in ("-help", "https://-evil:443", "bad host:443", "bad\nhost:443"):
+        try:
+            check_tls.parse_target(bad)
+            bad_host_chars_ok = False
+        except ValueError:
+            pass
+    check("TLS target parser: rejects leading-dash, whitespace, and control chars in host", bad_host_chars_ok)
 
     # ---- Task 2: ERROR verdict when openssl is missing from PATH ----
     old_path = os.environ.get("PATH", "")
@@ -271,6 +325,16 @@ def main():
         dry_ok = res.returncode == 0 and all(d in res.stdout for d in expected_dirs)
         check("install_commands.py --dry-run works for all 10 agents", dry_ok, res.stdout + res.stderr)
 
+        codex_res = subprocess.run(
+            [sys.executable, inst_script, "--agent", "codex", "--dest", tmpdest, "--dry-run"],
+            capture_output=True, text=True,
+        )
+        codex_lang_ok = (
+            codex_res.returncode == 0
+            and "references/lang/go.md" in codex_res.stdout.replace("\\", "/")
+        )
+        check("install_commands.py --agent codex --dry-run includes references/lang/go.md", codex_lang_ok, codex_res.stdout)
+
         g_res = subprocess.run(
             [sys.executable, inst_script, "--agent", "gemini", "--dest", tmpdest],
             capture_output=True, text=True,
@@ -357,8 +421,11 @@ def main():
             f.write("package p\nimport \"crypto/rsa\"\nfunc g() { rsa.GenerateKey(nil, 2048) }\n")
         with open(os.path.join(ig_dir, "unit_test.go"), "w", encoding="utf-8") as f:
             f.write("package p\nimport \"crypto/rsa\"\nfunc TestG() { rsa.GenerateKey(nil, 2048) }\n")
+        os.makedirs(os.path.join(ig_dir, "src", "legacy"), exist_ok=True)
+        with open(os.path.join(ig_dir, "src", "legacy", "old.py"), "w", encoding="utf-8") as f:
+            f.write("from cryptography.hazmat.primitives.asymmetric import rsa\nrsa.generate_private_key(public_exponent=65537, key_size=2048)\n")
         with open(ig_path, "w", encoding="utf-8") as f:
-            f.write("# comment line\nsuppressed.py # decommissioned 2026-Q3\n*_test.go # unit tests\n")
+            f.write("# comment line\nsuppressed.py # decommissioned 2026-Q3\n*_test.go # unit tests\nlegacy/ # legacy dir\n")
         p_ok = subprocess.run([sys.executable, scan_script, ig_dir, "--json"], capture_output=True, text=True)
         d_ok = json.loads(p_ok.stdout) if p_ok.returncode == 0 else {}
         files_found = {x["file"] for x in d_ok.get("findings", [])}
@@ -370,6 +437,7 @@ def main():
             and "keep_test_helper.go" in files_found
             and "suppressed.py" not in files_found
             and "unit_test.go" not in files_found
+            and "src/legacy/old.py" not in files_found
             and d_ok.get("pqcignore_source") == "repo-local ignore file applied"
             and any(a["pattern"] == "suppressed.py" and "decommissioned 2026-Q3" in a["reason"] for a in applied),
             f"rc={p_ok.returncode} files={files_found} applied={applied}",
@@ -378,7 +446,7 @@ def main():
         check(
             "Default summary prints suppressed count, reasons, and repo-local note",
             p_def.returncode == 0
-            and "2 file(s) suppressed by .pqcignore (reasons listed) [repo-local ignore file applied]" in p_def.stdout
+            and "3 file(s) suppressed by .pqcignore (reasons listed) [repo-local ignore file applied]" in p_def.stdout
             and "decommissioned 2026-Q3" in p_def.stdout,
             p_def.stdout,
         )
