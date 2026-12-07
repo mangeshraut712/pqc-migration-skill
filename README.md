@@ -77,6 +77,9 @@ python pqc-migration/scripts/scan_repo.py /path/to/repo --json
 python pqc-migration/scripts/check_tls.py https://example.com:443
 ```
 
+TLS connection/DNS errors, timeouts and other inconclusive probes report `ERROR`; retry after checking the endpoint and network. `NO_TLS13` requires an explicit OpenSSL protocol-version rejection from the default TLS 1.3 probe. Both outcomes retain a nonzero CLI exit status.
+
+
 ---
 
 ## Agent Support: Docs-Verified, Not Live-Tested
